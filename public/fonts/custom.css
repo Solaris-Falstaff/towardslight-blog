@@ -7,7 +7,7 @@
   font-family: 'TL Baige';
   font-style: normal;
   font-weight: 400;
-  font-display: swap;
+  font-display: block;
   src: url(./custom/baige-tianxing.woff2) format('woff2');
 }
 
@@ -16,7 +16,7 @@
   font-family: 'TL WYJ';
   font-style: normal;
   font-weight: 400;
-  font-display: swap;
+  font-display: block;
   src: url(./custom/wo-yu-jian-ni.woff2) format('woff2');
 }
 
@@ -25,6 +25,6 @@
   font-family: 'TL CYH';
   font-style: normal;
   font-weight: 400;
-  font-display: swap;
+  font-display: block;
   src: url(./custom/cyh-en.woff2) format('woff2');
 }

@@ -21,6 +21,7 @@ interface Props {
 
 const { title, description = site.bio, image, type = 'website', jsonLd } = Astro.props;
 const pageTitle = title ? `${title} · ${site.siteName}` : `${site.siteName} · ${site.shortBio}`;
+const isHome = Astro.url.pathname === '/' || Astro.url.pathname === '';
 
 // canonical/OG 一律绝对地址;Astro.url 已含 base
 const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? Astro.url.origin).href;
@@ -58,7 +59,15 @@ const ogImage = rawImage
     <link rel="alternate" type="application/rss+xml" title={site.siteName} href={u('/rss.xml')} />
 
     <!-- 字体:自托管 + TL 别名族名(scripts/fetch-fonts.mjs 生成),
-         防本地同名可变字体劫持字重;font-display: swap,失败回退系统字体栈 -->
+         防本地同名可变字体劫持字重;公共字体 swap 回退系统字体栈,
+         展示艺术体在 custom.css 用 block 避免加载前先显示宋体再跳变;首页提前预加载 -->
+    {isHome && (
+      <>
+        <link rel="preload" href={u('/fonts/custom/baige-tianxing.woff2')} as="font" type="font/woff2" crossorigin="anonymous" />
+        <link rel="preload" href={u('/fonts/custom/wo-yu-jian-ni.woff2')} as="font" type="font/woff2" crossorigin="anonymous" />
+        <link rel="preload" href={u('/fonts/custom/cyh-en.woff2')} as="font" type="font/woff2" crossorigin="anonymous" />
+      </>
+    )}
     <link rel="stylesheet" href={u('/fonts/fonts.css')} />
     <link rel="stylesheet" href={u('/fonts/custom.css')} />
 
