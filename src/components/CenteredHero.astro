@@ -114,7 +114,7 @@ const introLatin = !/[^\x00-\x7F]/.test(intro);
   }
 
   /* 发光:钉住段内 --glow 0→1(全局注册的可过渡属性,见 global.css);
-     标题提亮并向主题色靠拢,泛起主题色微光晕;tagline/intro 半量 */
+     标题提亮并向主题色靠拢,泛起近层亮白 + 远层暖色的双层光晕;tagline/intro 半量 */
   .hero-title {
     font-family: var(--font-brand);
     font-size: clamp(54px, 10.5vw, 108px);
@@ -123,8 +123,11 @@ const introLatin = !/[^\x00-\x7F]/.test(intro);
     line-height: 1.15;
     letter-spacing: 0.04em;
     color: color-mix(in oklab, var(--hero-fg), var(--hero-fg-2) calc(var(--glow, 0) * 28%));
-    text-shadow: 0 0 calc(var(--glow, 0) * 26px)
-      color-mix(in oklab, var(--hero-fg-2), transparent calc((1 - var(--glow, 0)) * 100%));
+    text-shadow:
+      0 0 calc(var(--glow, 0) * 18px)
+        color-mix(in oklab, var(--hero-fg), transparent calc((1 - var(--glow, 0)) * 100%)),
+      0 0 calc(var(--glow, 0) * 60px)
+        color-mix(in oklab, var(--hero-fg-2), transparent calc((1 - var(--glow, 0)) * 100%));
   }
 
   .hero-tagline,
