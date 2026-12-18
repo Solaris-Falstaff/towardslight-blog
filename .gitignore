@@ -26,8 +26,11 @@ public/images
 # 个人站构建产物
 dist-personal/
 
-# 个人档案
-personal/
+# 个人档案（参考模板保留在本地，不进仓库）
+personal.template/
+
+# IDE 配置
+.idea/
 
 # 本地 VS Code 写作工具
 editor/
