@@ -20,6 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 始终基于最新 main：重新运行旧 run 时也不会检出过期提交
+          ref: main
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -40,4 +44,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add personal
           git commit -m "chore: 从 EdgeEver 同步博客文章"
-          git push
+          # 运行期间若远端有新提交，先变基再推送，避免 non-fast-forward rejected
+          git pull --rebase origin main
+          git push origin HEAD:main
