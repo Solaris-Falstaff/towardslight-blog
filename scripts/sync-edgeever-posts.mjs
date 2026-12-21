@@ -1,0 +1,628 @@
+#!/usr/bin/env node
+/**
+ * 从 EdgeEver 的「博客文章」笔记本同步文章到 personal/posts/。
+ *
+ * 约定：
+ * - 只有带 YAML frontmatter 的笔记会被当作文章（没有 frontmatter 的笔记会被跳过）。
+ * - frontmatter 里 draft: true（或被归档）的文章不会同步；之前同步过的会被移除。
+ * - slug 决定文件名 personal/posts/<slug>.md（即 /posts/<slug>）；未填则用 EdgeEver 笔记 ID。
+ * - 已生成的文件记录在 personal/.edgeever-posts.json，不会删除/覆盖非同步生成的手写文章。
+ *
+ * 用法：
+ *   node scripts/sync-edgeever-posts.mjs [--dry-run]
+ *
+ * 环境变量：
+ *   EDGEEVER_TOKEN      EdgeEver MCP Bearer token（GitHub Actions 里用 Repository secret）
+ *   EDGEEVER_MCP_URL    可选，默认 https://edgeever.solaris-falstaff.com/mcp
+ *   EDGEEVER_NOTEBOOK_ID 可选，默认使用「AI AGENTS → 网站与博客 → 博客文章」笔记本
+ *
+ * 本地没有设置 EDGEEVER_TOKEN 时，会尝试读取本机 OpenCode 配置里的 EdgeEver MCP 配置。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const POSTS_DIR = path.join(ROOT, 'personal', 'posts');
+const MANIFEST_PATH = path.join(ROOT, 'personal', '.edgeever-posts.json');
+const DEFAULT_MCP_URL = 'https://edgeever.solaris-falstaff.com/mcp';
+const NOTEBOOK_ID = process.env.EDGEEVER_NOTEBOOK_ID || 'nb_08abfcc2daa6423e8045d49b94e91bdd';
+const DEFAULT_CATEGORY = '随笔';
+const DRY_RUN = process.argv.includes('--dry-run');
+
+function log(...args) {
+  console.log(...args);
+}
+
+function readLocalEdgeEverConfig() {
+  const candidates = [
+    process.env.OPENCODE_CONFIG,
+    path.join(os.homedir(), '.config', 'opencode', 'opencode.json'),
+  ].filter(Boolean);
+  for (const file of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const cfg = json?.mcp?.edgeever;
+      if (cfg && (cfg.url || cfg.headers)) return cfg;
+    } catch {
+      /* 忽略无法读取的本地配置 */
+    }
+  }
+  return null;
+}
+
+function resolveEdgeEverConfig() {
+  const local = readLocalEdgeEverConfig();
+  const url = (process.env.EDGEEVER_MCP_URL || local?.url || DEFAULT_MCP_URL).trim();
+  let token = String(process.env.EDGEEVER_TOKEN || '').trim();
+  if (!token) {
+    const auth = local?.headers?.Authorization || local?.headers?.authorization;
+    if (typeof auth === 'string') token = auth.trim();
+  }
+  token = token.replace(/^Bearer\s+/i, '').trim();
+  if (!token) {
+    throw new Error('缺少 EdgeEver 令牌：请设置环境变量 EDGEEVER_TOKEN（本地未找到 OpenCode 里的 EdgeEver 配置）');
+  }
+  return { url, token };
+}
+
+/* ───────────────────────── MCP (Streamable HTTP, stateless) ───────────────────────── */
+
+function parseMcpMessages(text, contentType) {
+  if (!text || !text.trim()) return [];
+  if (contentType.includes('text/event-stream')) {
+    const messages = [];
+    for (const block of text.split(/\r?\n\r?\n/)) {
+      const data = block
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trim())
+        .join('\n');
+      if (!data) continue;
+      try {
+        messages.push(JSON.parse(data));
+      } catch {
+        /* ignore malformed event */
+      }
+    }
+    return messages;
+  }
+  try {
+    return [JSON.parse(text)];
+  } catch {
+    return [];
+  }
+}
+
+class EdgeEverMcpClient {
+  constructor(url, token) {
+    this.url = url;
+    this.token = token;
+    this.nextId = 1;
+    this.sessionId = '';
+  }
+
+  async post(body) {
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${this.token}`,
+    };
+    if (this.sessionId) headers['Mcp-Session-Id'] = this.sessionId;
+
+    let res;
+    try {
+      res = await fetch(this.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(30000),
+      });
+    } catch (err) {
+      throw new Error(`无法连接 EdgeEver MCP：${err?.message || err}`);
+    }
+    const text = await res.text();
+    const sid = res.headers.get('mcp-session-id');
+    if (sid) this.sessionId = sid;
+    if (!res.ok) {
+      const snippet = text.replace(/\s+/g, ' ').slice(0, 220);
+      throw new Error(`EdgeEver MCP 返回 HTTP ${res.status}${snippet ? `：${snippet}` : ''}`);
+    }
+    return parseMcpMessages(text, res.headers.get('content-type') || '');
+  }
+
+  async initialize() {
+    const id = this.nextId++;
+    const messages = await this.post({
+      jsonrpc: '2.0',
+      id,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'towardslight-blog-sync', version: '1.0.0' },
+      },
+    });
+    const msg = messages.find((m) => m && m.id === id);
+    if (!msg || msg.error) {
+      throw new Error(`EdgeEver MCP initialize 失败：${msg?.error?.message || '无响应'}`);
+    }
+    await this.post({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  }
+
+  async callTool(name, args = {}) {
+    const id = this.nextId++;
+    const messages = await this.post({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    });
+    const msg = messages.find((m) => m && m.id === id) || messages.find((m) => m && (m.result || m.error));
+    if (!msg) throw new Error(`EdgeEver MCP 调用 ${name} 无响应`);
+    if (msg.error) throw new Error(`EdgeEver MCP 调用 ${name} 失败：${msg.error.message || JSON.stringify(msg.error)}`);
+    const result = msg.result || {};
+    if (result.isError) {
+      const text = (result.content || []).map((c) => c.text).filter(Boolean).join(' ');
+      throw new Error(`EdgeEver MCP 调用 ${name} 失败：${text.slice(0, 300)}`);
+    }
+    const textPart = (result.content || []).find((c) => c.type === 'text' && typeof c.text === 'string');
+    if (!textPart) return result;
+    try {
+      return JSON.parse(textPart.text);
+    } catch {
+      return textPart.text;
+    }
+  }
+}
+
+async function fetchNotebookMemos(client) {
+  const memos = [];
+  let offset = 0;
+  let hasMore = true;
+  for (let page = 0; page < 100 && hasMore; page++) {
+    const data = await client.callTool('list_memos', {
+      notebookId: NOTEBOOK_ID,
+      limit: 100,
+      offset,
+      includeContent: true,
+    });
+    const list = Array.isArray(data?.memos) ? data.memos : [];
+    memos.push(...list);
+    if (!list.length || !data?.hasMore) break;
+    const next = Number.isFinite(data.nextOffset) ? data.nextOffset : offset + list.length;
+    if (next <= offset) break;
+    offset = next;
+    hasMore = true;
+  }
+  return memos.filter((m) => m && !m.isDeleted && (!m.notebookId || m.notebookId === NOTEBOOK_ID));
+}
+
+/* ───────────────────────── frontmatter 解析与规范化 ───────────────────────── */
+
+function splitFrontmatter(content) {
+  const normalized = String(content ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  if (lines[0].trim() !== '---') return null;
+  let close = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      close = i;
+      break;
+    }
+  }
+  if (close === -1) return null;
+  return { lines: lines.slice(1, close), body: lines.slice(close + 1).join('\n') };
+}
+
+function parseScalar(raw) {
+  const s = String(raw ?? '').trim();
+  if (s === '') return '';
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return s.slice(1, -1);
+    }
+  }
+  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  if (/^(true|false)$/i.test(s)) return s.toLowerCase() === 'true';
+  if (/^(null|~)$/i.test(s)) return null;
+  return s;
+}
+
+function parseFlowArray(inner) {
+  const s = inner.trim();
+  if (!s) return [];
+  const items = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      cur += ch;
+      if (quote === '"' && ch === '\\' && i + 1 < s.length) {
+        cur += s[++i];
+        continue;
+      }
+      if (quote === "'" && ch === "'" && s[i + 1] === "'") {
+        cur += s[++i];
+        continue;
+      }
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ',') {
+      items.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim() !== '' || s.endsWith(',')) items.push(cur);
+  return items.map((item) => parseScalar(item));
+}
+
+function parseFrontmatterLines(lines) {
+  const data = {};
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const m = raw.match(/^([A-Za-z0-9_-]+):(?:\s*(.*))?$/);
+    if (!m) continue;
+    const key = m[1];
+    const valueRaw = (m[2] ?? '').trim();
+    if (valueRaw === '') {
+      const arr = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        const lm = lines[j].match(/^\s*-\s+(.*)$/);
+        if (!lm) break;
+        arr.push(parseScalar(lm[1]));
+        j++;
+      }
+      if (arr.length) {
+        data[key] = arr;
+        i = j - 1;
+      } else {
+        data[key] = '';
+      }
+    } else if (valueRaw.startsWith('[') && valueRaw.endsWith(']')) {
+      data[key] = parseFlowArray(valueRaw.slice(1, -1));
+    } else {
+      data[key] = parseScalar(valueRaw);
+    }
+  }
+  return data;
+}
+
+function asString(v) {
+  if (typeof v === 'string') return v.trim();
+  if (v == null) return '';
+  return String(v).trim();
+}
+
+function asBool(v, fallback = false) {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v !== 0;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    if (['true', 'yes', '1'].includes(s)) return true;
+    if (['false', 'no', '0'].includes(s)) return false;
+  }
+  return fallback;
+}
+
+function asTags(v, fallback) {
+  if (Array.isArray(v)) return v.map(asString).filter(Boolean);
+  if (typeof v === 'string' && v.trim()) return v.split(/[,，]/).map(asString).filter(Boolean);
+  if (Array.isArray(fallback)) return fallback.map(asString).filter(Boolean);
+  return [];
+}
+
+function toDateString(value, fallbackIso) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
+  if (typeof value === 'string') {
+    const s = value.trim();
+    const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+  }
+  if (typeof value === 'number') {
+    const d = new Date(value);
+    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+  }
+  if (fallbackIso) {
+    const m = String(fallbackIso).match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+function plainExcerpt(body) {
+  const text = String(body || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#') && !line.startsWith('```') && !line.startsWith('|') && !line.startsWith('!['))
+    .join(' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_~>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.slice(0, 120);
+}
+
+function normalizeSlug(v) {
+  const s = asString(v).toLowerCase();
+  if (!s) return '';
+  if (/^[a-z0-9][a-z0-9._-]*$/.test(s) && !s.includes('..') && !s.endsWith('.')) return s;
+  return '';
+}
+
+function yamlScalar(value, flow = false) {
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return String(value);
+  const s = String(value ?? '');
+  if (s === '') return "''";
+  const risky =
+    /^[\s\-?:,[\]{}#&*!|>'"%@`]/.test(s) ||
+    /\s$/.test(s) ||
+    /:(?:\s|$)/.test(s) ||
+    /\s#/.test(s) ||
+    /[\n\r]/.test(s) ||
+    /^(true|false|null|~)$/i.test(s) ||
+    /^[-+]?\d+(?:\.\d+)?$/.test(s) ||
+    (flow && /[,[\]{}]/.test(s));
+  return risky ? JSON.stringify(s) : s;
+}
+
+function serializeFrontmatter(meta) {
+  const lines = ['---'];
+  lines.push(`title: ${yamlScalar(meta.title)}`);
+  lines.push(`description: ${yamlScalar(meta.description)}`);
+  lines.push(`pubDate: ${yamlScalar(meta.pubDate)}`);
+  if (meta.updatedDate) lines.push(`updatedDate: ${yamlScalar(meta.updatedDate)}`);
+  lines.push(`category: ${yamlScalar(meta.category)}`);
+  lines.push(`tags: [${meta.tags.map((t) => yamlScalar(t, true)).join(', ')}]`);
+  lines.push(`draft: ${meta.draft ? 'true' : 'false'}`);
+  if (meta.featured) lines.push('featured: true');
+  if (meta.cover) {
+    lines.push(`cover: ${yamlScalar(meta.cover)}`);
+    if (meta.coverAlt) lines.push(`coverAlt: ${yamlScalar(meta.coverAlt)}`);
+    if (meta.coverPosition) lines.push(`coverPosition: ${yamlScalar(meta.coverPosition)}`);
+  }
+  lines.push('---');
+  return lines.join('\n');
+}
+
+/**
+ * 返回：
+ * - { skip: 'no-frontmatter' }
+ * - { skip: 'draft' }
+ * - { skip: 'empty' }
+ * - { meta, body, slug, title, memo }
+ */
+function buildArticle(memo) {
+  const content = memo?.contentMarkdown ?? memo?.content ?? '';
+  const split = splitFrontmatter(content);
+  if (!split) return { skip: 'no-frontmatter' };
+  const fm = parseFrontmatterLines(split.lines);
+  if (asBool(fm.draft, false) || memo?.isArchived === true) return { skip: 'draft' };
+  const body = split.body.replace(/^\n+/, '').trimEnd() + '\n';
+  if (!body.trim()) return { skip: 'empty' };
+
+  const title = asString(fm.title) || asString(memo.title) || '未命名文章';
+  const description = asString(fm.description) || plainExcerpt(body) || title;
+  const pubDate = toDateString(fm.pubDate, memo.createdAt);
+  const updatedDate = fm.updatedDate ? toDateString(fm.updatedDate, '') : '';
+  const category = asString(fm.category) || DEFAULT_CATEGORY;
+  const tags = asTags(fm.tags, memo.tags);
+  const cover = asString(fm.cover);
+  const coverAlt = asString(fm.coverAlt);
+  const coverPosition = asString(fm.coverPosition);
+  const meta = {
+    title,
+    description,
+    pubDate,
+    updatedDate,
+    category,
+    tags,
+    draft: false,
+    featured: asBool(fm.featured, false),
+    cover,
+    coverAlt,
+    coverPosition,
+  };
+  return {
+    meta,
+    body,
+    slug: normalizeSlug(fm.slug),
+    title,
+    memo,
+  };
+}
+
+function renderArticle(article) {
+  return `${serializeFrontmatter(article.meta)}\n\n${article.body}`;
+}
+
+/* ───────────────────────── manifest 与文件同步 ───────────────────────── */
+
+function readManifest() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+    if (parsed && typeof parsed === 'object' && parsed.posts && typeof parsed.posts === 'object') {
+      return { version: 1, notebookId: parsed.notebookId || NOTEBOOK_ID, posts: parsed.posts };
+    }
+  } catch {
+    /* 无 manifest 或格式损坏时按空处理 */
+  }
+  return { version: 1, notebookId: NOTEBOOK_ID, posts: {} };
+}
+
+function safePostFile(file) {
+  return typeof file === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/.test(file) && !file.includes('..');
+}
+
+function ensurePostsDir() {
+  if (!fs.existsSync(POSTS_DIR)) {
+    if (!DRY_RUN) fs.mkdirSync(POSTS_DIR, { recursive: true });
+  }
+}
+
+function sync(memos) {
+  const oldManifest = readManifest();
+  const oldPosts = oldManifest.posts;
+  const oldFiles = new Set(
+    Object.values(oldPosts)
+      .map((e) => e?.file)
+      .filter((f) => safePostFile(f)),
+  );
+
+  const sorted = [...memos].sort((a, b) => {
+    const ta = String(a.createdAt || '');
+    const tb = String(b.createdAt || '');
+    if (ta !== tb) return ta < tb ? -1 : 1;
+    return String(a.id).localeCompare(String(b.id));
+  });
+
+  const skippedDraft = [];
+  const skippedNoFm = [];
+  const skippedEmpty = [];
+  const articles = [];
+  for (const memo of sorted) {
+    const article = buildArticle(memo);
+    if (article.skip === 'draft') {
+      skippedDraft.push(memo.title || memo.id);
+      continue;
+    }
+    if (article.skip === 'no-frontmatter') {
+      skippedNoFm.push(memo.title || memo.id);
+      continue;
+    }
+    if (article.skip === 'empty') {
+      skippedEmpty.push(memo.title || memo.id);
+      continue;
+    }
+    articles.push(article);
+  }
+
+  ensurePostsDir();
+
+  const usedFiles = new Set();
+  const desired = new Map(); // memoId -> { file, content, article }
+  for (const article of articles) {
+    const memo = article.memo;
+    const base = article.slug || memo.id;
+    const oldFile = oldPosts[memo.id]?.file;
+    const shortId = String(memo.id).replace(/^memo_/, '').slice(0, 6);
+    let filename = `${base}.md`;
+    let attempt = 0;
+    while (true) {
+      const conflictDesired = usedFiles.has(filename);
+      const ownedByThisMemo = oldFile === filename;
+      const existsOnDisk = fs.existsSync(path.join(POSTS_DIR, filename));
+      // 已存在的文件只允许覆盖本 memo 之前同步生成的它；手写文章/其他来源文件一律避让
+      const conflictDisk = existsOnDisk && !ownedByThisMemo && !oldFiles.has(filename);
+      const conflictOldOther = Object.entries(oldPosts).some(([id, e]) => id !== memo.id && e?.file === filename);
+      if (!conflictDesired && !conflictDisk && !conflictOldOther) break;
+      attempt++;
+      if (attempt > 20) throw new Error(`无法为 ${memo.id} 找到可用文件名（base=${base}）`);
+      filename = `${base}-${shortId}${attempt > 1 ? `-${attempt}` : ''}.md`;
+    }
+    if (!article.slug) {
+      if (oldPosts[memo.id]?.file) filename = oldPosts[memo.id].file;
+    }
+    usedFiles.add(filename);
+    desired.set(memo.id, {
+      file: filename,
+      content: renderArticle(article),
+      title: article.title,
+      slug: article.slug || undefined,
+      updatedAt: memo.updatedAt || memo.createdAt || undefined,
+    });
+  }
+
+  const changed = [];
+  const removed = [];
+  const created = [];
+  for (const [memoId, entry] of desired) {
+    const target = path.join(POSTS_DIR, entry.file);
+    const existing = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
+    if (existing === entry.content) continue;
+    if (!DRY_RUN) fs.writeFileSync(target, entry.content, 'utf8');
+    if (existing === null) created.push(entry.file);
+    else changed.push(entry.file);
+  }
+
+  const finalFiles = new Set([...desired.values()].map((e) => e.file));
+  for (const [memoId, oldEntry] of Object.entries(oldPosts)) {
+    const oldFile = oldEntry?.file;
+    if (!safePostFile(oldFile)) continue;
+    const stillUsed = desired.get(memoId)?.file === oldFile;
+    if (stillUsed) continue;
+    if (finalFiles.has(oldFile)) continue;
+    const target = path.join(POSTS_DIR, oldFile);
+    if (fs.existsSync(target)) {
+      if (!DRY_RUN) fs.rmSync(target, { force: true });
+      removed.push(oldFile);
+    }
+  }
+
+  const newManifest = { version: 1, notebookId: NOTEBOOK_ID, posts: {} };
+  const sortedDesired = [...desired.entries()].sort((a, b) => {
+    const fa = a[1].file;
+    const fb = b[1].file;
+    return fa < fb ? -1 : fa > fb ? 1 : 0;
+  });
+  for (const [memoId, entry] of sortedDesired) {
+    const record = { file: entry.file };
+    if (entry.slug) record.slug = entry.slug;
+    if (entry.title) record.title = entry.title;
+    if (entry.updatedAt) record.updatedAt = entry.updatedAt;
+    newManifest.posts[memoId] = record;
+  }
+  const manifestText = `${JSON.stringify(newManifest, null, 2)}\n`;
+  const oldManifestText = fs.existsSync(MANIFEST_PATH) ? fs.readFileSync(MANIFEST_PATH, 'utf8') : null;
+  const manifestChanged = oldManifestText !== manifestText;
+  if (manifestChanged && !DRY_RUN) {
+    fs.mkdirSync(path.dirname(MANIFEST_PATH), { recursive: true });
+    fs.writeFileSync(MANIFEST_PATH, manifestText, 'utf8');
+  }
+
+  const prefix = DRY_RUN ? '[dry-run] ' : '';
+  log(`${prefix}读取 EdgeEver 笔记 ${memos.length} 条，待同步文章 ${desired.size} 篇`);
+  for (const f of created) log(`${prefix}新增：personal/posts/${f}`);
+  for (const f of changed) log(`${prefix}更新：personal/posts/${f}`);
+  for (const f of removed) log(`${prefix}删除：personal/posts/${f}`);
+  if (skippedDraft.length) log(`${prefix}草稿跳过 ${skippedDraft.length} 条：${skippedDraft.join('、')}`);
+  if (skippedNoFm.length) log(`${prefix}无 frontmatter 跳过 ${skippedNoFm.length} 条：${skippedNoFm.join('、')}`);
+  if (skippedEmpty.length) log(`${prefix}正文为空跳过 ${skippedEmpty.length} 条：${skippedEmpty.join('、')}`);
+  if (!created.length && !changed.length && !removed.length && !manifestChanged) {
+    log(`${prefix}没有变化`);
+  } else if (manifestChanged) {
+    log(`${prefix}更新同步记录：personal/.edgeever-posts.json`);
+  }
+  return { created, changed, removed, manifestChanged };
+}
+
+async function main() {
+  const { url, token } = resolveEdgeEverConfig();
+  const client = new EdgeEverMcpClient(url, token);
+  await client.initialize();
+  const memos = await fetchNotebookMemos(client);
+  sync(memos);
+}
+
+main().catch((err) => {
+  console.error(`[sync-edgeever-posts] 失败：${err?.message || err}`);
+  process.exit(1);
+});
