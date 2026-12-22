@@ -7,7 +7,7 @@
  *   GITHUB_TOKEN            GitHub fine-grained PAT（towardslight-blog 仓库 Actions: Read and write）
  *   CLOUDFLARE_ACCOUNT_ID   可选，Dashboard 地址栏里的 32 位 Account ID；缺省时用 /accounts 查询
  *   WORKER_NAME             可选，默认 towardslight-sync-trigger
- *   CRONS                   可选，逗号分隔的 cron 表达式，默认 "*/10 * * * *"
+ *   CRONS                   可选，逗号分隔的 cron 表达式，默认每 10 分钟（见 wrangler.toml）
  *
  * 流程：上传 Worker 脚本 → 写入 GITHUB_TOKEN secret → 设置 Cron Trigger → 回读验证。
  * 脚本不会打印任何 token。
