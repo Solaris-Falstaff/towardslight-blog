@@ -15,7 +15,11 @@
       "file": "blockchain.md",
       "slug": "blockchain",
       "title": "区块链",
-      "updatedAt": "2026-12-22T05:34:22.429Z"
+      "updatedAt": "2026-12-22T05:34:22.429Z",
+      "images": [
+        "image/blockchain/ext_3bcced034d.png",
+        "image/blockchain/ext_a8c367426d.png"
+      ]
     },
     "memo_6f74229ccd4446b58358696819ec62e4": {
       "file": "cryptography.md",
@@ -49,7 +53,11 @@
       "file": "java-hashmap.md",
       "slug": "java-hashmap",
       "title": "HashMap 原理",
-      "updatedAt": "2026-12-22T05:35:18.473Z"
+      "updatedAt": "2026-12-22T05:35:18.473Z",
+      "images": [
+        "image/java-hashmap/ext_9f835e1a91.png",
+        "image/java-hashmap/ext_f043a78e32.png"
+      ]
     },
     "memo_511b886a246e450f978d6abf598937ed": {
       "file": "java-locks.md",
@@ -57,14 +65,19 @@
       "title": "Java 锁机制",
       "updatedAt": "2026-12-22T05:34:45.136Z",
       "images": [
-        "image/java-locks/ext_716340b055.png"
+        "image/java-locks/ext_716340b055.png",
+        "image/java-locks/ext_a0ba437a0b.png"
       ]
     },
     "memo_10f05bd23b214854973181dae57861e2": {
       "file": "java-volatile.md",
       "slug": "java-volatile",
       "title": "关于 volatile 的一些知识",
-      "updatedAt": "2026-12-22T02:27:48.139Z"
+      "updatedAt": "2026-12-22T02:27:48.139Z",
+      "images": [
+        "image/java-volatile/ext_d7aca04829.png",
+        "image/java-volatile/ext_2579b28a99.png"
+      ]
     },
     "memo_d78e267d30c240be8fb3ea031250fea0": {
       "file": "micro-frontends.md",
@@ -80,7 +93,12 @@
       "file": "mysql-index.md",
       "slug": "mysql-index",
       "title": "MySQL 索引",
-      "updatedAt": "2026-12-22T02:27:41.367Z"
+      "updatedAt": "2026-12-22T02:27:41.367Z",
+      "images": [
+        "image/mysql-index/ext_07c42f9e26.png",
+        "image/mysql-index/ext_72c7080726.png",
+        "image/mysql-index/ext_c57e2f98d7.png"
+      ]
     },
     "memo_bdd87fbb8cbb4b23bb87fc9b00e7e778": {
       "file": "rabbitmq.md",
@@ -103,7 +121,13 @@
       "file": "sha256-algorithm.md",
       "slug": "sha256-algorithm",
       "title": "SHA-256 算法原理",
-      "updatedAt": "2026-12-22T02:27:42.662Z"
+      "updatedAt": "2026-12-22T02:27:42.662Z",
+      "images": [
+        "image/sha256-algorithm/ext_1ba98dbe3d.png",
+        "image/sha256-algorithm/ext_451a9a5a32.png",
+        "image/sha256-algorithm/ext_db6efb236f.png",
+        "image/sha256-algorithm/ext_94a5ea8cb7.png"
+      ]
     },
     "memo_cc50836cc6624c7d875032301cf867fd": {
       "file": "spring.md",

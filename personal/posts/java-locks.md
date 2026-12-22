@@ -399,7 +399,7 @@ draft: false
   - 线程B执行完成
   - 线程B通过notify的形式唤醒线程A并退出Monitor
   - 线程A执行完成并退出
-- ![image-20201210132142032](https://gitee.com/YanceyGao/MyPicGo/raw/master/img/ScreenShot/20201210132142.png)
+- ![image-20201210132142032](image/java-locks/ext_a0ba437a0b.png)
 - synchronized可能存在的性能问题
   - 由于synchronized依赖monitorenter和monitorexit实现，而monitor依赖操作系统的mutex lock来实现的，java线程实际上是对操作系统的映射，所以每当挂起或者唤醒一个线程，都要切换操作系统内核态，而这对系统的性能产生很严重的影响
   - 因此用java6开始，synchronized进行了优化，引入了偏向锁、轻量级锁，所以锁总共有四种状态（四种状态的锁只能升级不能降级），即

@@ -45,7 +45,7 @@ HashMap<String, Integer> hashMap = new HashMap<>();
 3. 如果节点长度即链表长度大于阈值8并且数组长度大于64则将链表变为红黑树
    - 当链表长度大于阈值8，但是数组长度小于64时进行数组扩容，具体是获取一个容量为原来二倍的空间，然后将原来的数据复制过来。
 
-![image-20201216180214823](https://gitee.com/YanceyGao/MyPicGo/raw/master/img/ScreenShot/20201216180215.png)
+![image-20201216180214823](image/java-hashmap/ext_9f835e1a91.png)
 
 tips：
 
@@ -55,7 +55,7 @@ tips：
 ## 3. HashMap的继承关系
 
 - HashMap继承自AbstractMap（正如名字一样，其是一个抽象类，并且实现了Map接口）
-  ![image-20201216191536096](https://gitee.com/YanceyGao/MyPicGo/raw/master/img/ScreenShot/20201216191536.png)
+  ![image-20201216191536096](image/java-hashmap/ext_f043a78e32.png)
 
   tips：
   - Cloneable空接口。表示可以克隆，创建并返回HashMap对象的一个副本。

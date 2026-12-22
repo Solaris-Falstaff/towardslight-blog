@@ -58,9 +58,9 @@ volatile通过汇编lock前缀指令来实现，他会锁定这块内存区域�
   - lock（锁定）：将主内存变量加锁，标识为线程独占状态
   - unlock（解锁）：将主内存变量解锁，解锁后其他线程可以锁定该变量
 - 在没有使用lock指令时的工作流程
-  ![image-20201206143605968](https://gitee.com/YanceyGao/MyPicGo/raw/master/img/ScreenShot/20201206143606.png)
+  ![image-20201206143605968](image/java-volatile/ext_d7aca04829.png)
 - 在使用了lock指令后的工作流程
-  ![image-20201206144428468](https://gitee.com/YanceyGao/MyPicGo/raw/master/img/ScreenShot/20201206144428.png)
+  ![image-20201206144428468](image/java-volatile/ext_2579b28a99.png)
 
 ## volatile的用途
 
