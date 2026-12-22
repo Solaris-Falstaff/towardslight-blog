@@ -450,8 +450,98 @@ function buildArticle(memo) {
   };
 }
 
-function renderArticle(article) {
-  return `${serializeFrontmatter(article.meta)}\n\n${article.body}`;
+const RESOURCE_URL_RE = /(?:https?:\/\/[^\s)"'<>]+)?\/api\/v1\/resources\/(res_[A-Za-z0-9]+)\/blob/g;
+
+function extFromMime(mime) {
+  const map = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/webp': '.webp',
+    'image/gif': '.gif',
+    'image/svg+xml': '.svg',
+    'image/avif': '.avif',
+  };
+  return map[mime] || '';
+}
+
+function extFromBuffer(buf) {
+  if (!buf || !buf.length) return '';
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return '.png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return '.jpg';
+  if (buf.length >= 6) {
+    const head6 = buf.subarray(0, 6).toString('ascii');
+    if (head6 === 'GIF89a' || head6 === 'GIF87a') return '.gif';
+  }
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return '.webp';
+  }
+  if (buf.subarray(0, 16).toString('utf8').trimStart().toLowerCase().startsWith('<svg')) return '.svg';
+  return '';
+}
+
+async function fetchResourceBytes(resourceId, ctx, cache) {
+  if (cache.has(resourceId)) return cache.get(resourceId);
+  const target = new URL(`/api/v1/resources/${resourceId}/blob`, ctx.origin).href;
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(target, {
+        headers: { Authorization: `Bearer ${ctx.token}` },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      const mime = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      const ext = extFromMime(mime) || extFromBuffer(buf) || '.bin';
+      const info = { buf, ext };
+      cache.set(resourceId, info);
+      return info;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(`下载 EdgeEver 图片资源 ${resourceId} 失败：${lastErr?.message || lastErr}`);
+}
+
+/**
+ * EdgeEver 粘贴的图片在 Markdown 里是受保护的相对地址
+ * `/api/v1/resources/<id>/blob`（需要 Bearer 令牌）。
+ * 同步时把图片下载到 personal/posts/image/<文章>/<资源id>.<ext>，
+ * 并把正文中的地址改写为相对路径，供 Astro 作为本地资源打包。
+ */
+async function localizeResourceImages(body, slugDir, ctx, cache, stats) {
+  const ids = [];
+  for (const match of body.matchAll(RESOURCE_URL_RE)) {
+    if (!ids.includes(match[1])) ids.push(match[1]);
+  }
+  if (!ids.length) return { body, images: [] };
+  const replacements = new Map();
+  const images = [];
+  for (const id of ids) {
+    let info;
+    try {
+      info = await fetchResourceBytes(id, ctx, cache);
+    } catch (err) {
+      console.warn(`[sync-edgeever-posts] 警告：${err.message}（保留原始链接）`);
+      stats.warnings.push(err.message);
+      continue;
+    }
+    const rel = `image/${slugDir}/${id}${info.ext}`;
+    const abs = path.join(POSTS_DIR, rel);
+    const existing = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
+    if (!existing || !existing.equals(info.buf)) {
+      if (!DRY_RUN) {
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, info.buf);
+      }
+      stats.imagesWritten.push(rel);
+    }
+    replacements.set(id, rel);
+    images.push(rel);
+  }
+  const rewritten = body.replace(RESOURCE_URL_RE, (match, id) => replacements.get(id) ?? match);
+  return { body: rewritten, images };
 }
 
 /* ───────────────────────── manifest 与文件同步 ───────────────────────── */
@@ -478,9 +568,11 @@ function ensurePostsDir() {
   }
 }
 
-function sync(memos) {
+async function sync(memos, edgeever) {
   const oldManifest = readManifest();
   const oldPosts = oldManifest.posts;
+  const stats = { imagesWritten: [], warnings: [] };
+  const resourceCache = new Map();
   const oldFiles = new Set(
     Object.values(oldPosts)
       .map((e) => e?.file)
@@ -542,9 +634,13 @@ function sync(memos) {
       if (oldPosts[memo.id]?.file) filename = oldPosts[memo.id].file;
     }
     usedFiles.add(filename);
+    const slugDir = filename.replace(/\.md$/i, '');
+    const localized = await localizeResourceImages(article.body, slugDir, edgeever, resourceCache, stats);
+    const content = `${serializeFrontmatter(article.meta)}\n\n${localized.body}`;
     desired.set(memo.id, {
       file: filename,
-      content: renderArticle(article),
+      content,
+      images: localized.images,
       title: article.title,
       slug: article.slug || undefined,
       updatedAt: memo.updatedAt || memo.createdAt || undefined,
@@ -577,6 +673,30 @@ function sync(memos) {
     }
   }
 
+  const finalImages = new Set([...desired.values()].flatMap((e) => e.images || []));
+  const safeImagePath = (rel) =>
+    typeof rel === 'string' && /^image\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(rel) && !rel.includes('..');
+  const removedImages = new Set();
+  for (const oldEntry of Object.values(oldPosts)) {
+    const oldImages = Array.isArray(oldEntry?.images) ? oldEntry.images : [];
+    for (const rel of oldImages) {
+      if (!safeImagePath(rel) || finalImages.has(rel) || removedImages.has(rel)) continue;
+      const abs = path.join(POSTS_DIR, rel);
+      if (fs.existsSync(abs)) {
+        if (!DRY_RUN) {
+          fs.rmSync(abs, { force: true });
+          const dir = path.dirname(abs);
+          try {
+            if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+          } catch {
+            /* 目录非空或已不存在 */
+          }
+        }
+        removedImages.add(rel);
+      }
+    }
+  }
+
   const newManifest = { version: 1, notebookId: NOTEBOOK_ID, posts: {} };
   const sortedDesired = [...desired.entries()].sort((a, b) => {
     const fa = a[1].file;
@@ -588,6 +708,7 @@ function sync(memos) {
     if (entry.slug) record.slug = entry.slug;
     if (entry.title) record.title = entry.title;
     if (entry.updatedAt) record.updatedAt = entry.updatedAt;
+    if (entry.images?.length) record.images = entry.images;
     newManifest.posts[memoId] = record;
   }
   const manifestText = `${JSON.stringify(newManifest, null, 2)}\n`;
@@ -603,15 +724,17 @@ function sync(memos) {
   for (const f of created) log(`${prefix}新增：personal/posts/${f}`);
   for (const f of changed) log(`${prefix}更新：personal/posts/${f}`);
   for (const f of removed) log(`${prefix}删除：personal/posts/${f}`);
+  if (stats.imagesWritten.length) log(`${prefix}图片写入 ${stats.imagesWritten.length} 个：${stats.imagesWritten.join('、')}`);
+  if (removedImages.size) log(`${prefix}图片删除 ${removedImages.size} 个：${[...removedImages].join('、')}`);
   if (skippedDraft.length) log(`${prefix}草稿跳过 ${skippedDraft.length} 条：${skippedDraft.join('、')}`);
   if (skippedNoFm.length) log(`${prefix}无 frontmatter 跳过 ${skippedNoFm.length} 条：${skippedNoFm.join('、')}`);
   if (skippedEmpty.length) log(`${prefix}正文为空跳过 ${skippedEmpty.length} 条：${skippedEmpty.join('、')}`);
-  if (!created.length && !changed.length && !removed.length && !manifestChanged) {
+  if (!created.length && !changed.length && !removed.length && !stats.imagesWritten.length && !removedImages.size && !manifestChanged) {
     log(`${prefix}没有变化`);
   } else if (manifestChanged) {
     log(`${prefix}更新同步记录：personal/.edgeever-posts.json`);
   }
-  return { created, changed, removed, manifestChanged };
+  return { created, changed, removed, imagesWritten: stats.imagesWritten, imagesRemoved: [...removedImages], manifestChanged };
 }
 
 async function main() {
@@ -619,7 +742,8 @@ async function main() {
   const client = new EdgeEverMcpClient(url, token);
   await client.initialize();
   const memos = await fetchNotebookMemos(client);
-  sync(memos);
+  const origin = new URL(url).origin;
+  await sync(memos, { url, token, origin });
 }
 
 main().catch((err) => {

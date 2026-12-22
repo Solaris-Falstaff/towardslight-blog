@@ -58,7 +58,7 @@ draft: false
 
 ### 1.3. Spring组成
 
-![](/api/v1/resources/res_40d8e07c857f4b57bb168321c1d22bce/blob)
+![](image/spring/res_40d8e07c857f4b57bb168321c1d22bce.png)
 
 ### 1.4. 拓展
 
@@ -289,7 +289,7 @@ set注入：spring调用类的setter方法，给属性赋值
   - 组件扫描器工作方式：把包中和子包中的所有类，按照类注解的功能创建对象，或给属性赋值；
   - 加入了组件扫描器标签后，配置文件的最外层标签中会加入新的约束文件 `spring-context.xsd`
     - 方式是通过context的参数指定一个命名空间，命名空间表达一个url；
-    - ![](/api/v1/resources/res_c77fb56235014e57a908fb6bf5cb81b2/blob)
+    - ![](image/spring/res_c77fb56235014e57a908fb6bf5cb81b2.png)
   - 指定多个包的三种方式
     - 多次使用组件扫描器
     - 使用分隔符 `;` 或 `,`

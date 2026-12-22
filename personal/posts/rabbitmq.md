@@ -52,11 +52,11 @@ MQ（Message Queue）消息队列，遵循先入先出原则；是一种用于�
 
 ### 1.6 RabbitMQ工作原理
 
-![image-20210927195849681](/api/v1/resources/res_f65f4292c4104418a952b12724a89ab4/blob)
+![image-20210927195849681](image/rabbitmq/res_f65f4292c4104418a952b12724a89ab4.png)
 
 ## 2. 简单模式
 
-![image-20210928200259968](/api/v1/resources/res_1815e9499e374e5a82be6fc374f678e9/blob)
+![image-20210928200259968](image/rabbitmq/res_1815e9499e374e5a82be6fc374f678e9.png)
 
 - 生产者
   - 发送消息
@@ -297,7 +297,7 @@ MQ（Message Queue）消息队列，遵循先入先出原则；是一种用于�
 
 ​	工作队列：又称为任务队列；主要思想是避免立即执行资源密集型任务，而不得不等待它完成。相反我们安排任务在之后执行。我们把任务封装为消息并将其发送到队列。在后台运行的工作进程将弹出任务并最终执行作业。当有多个工作线程时，这些工作线程将一起处理这些任务；（注：一个消息只能被处理一次，不可出现重复消费）
 
-![image-20210928200548262](/api/v1/resources/res_8f0eb000e5fd49abbe0c881e1b6dacb1/blob)
+![image-20210928200548262](image/rabbitmq/res_8f0eb000e5fd49abbe0c881e1b6dacb1.png)
 
 ### 3.1 轮询分发消息
 

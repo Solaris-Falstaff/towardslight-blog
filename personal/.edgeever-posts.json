@@ -2,6 +2,21 @@
   "version": 1,
   "notebookId": "nb_08abfcc2daa6423e8045d49b94e91bdd",
   "posts": {
+    "memo_5bbf32df819740f182d229d0084cfb89": {
+      "file": "bff-architecture.md",
+      "slug": "bff-architecture",
+      "title": "BFF 架构",
+      "updatedAt": "2026-12-22T05:35:35.934Z",
+      "images": [
+        "image/bff-architecture/res_06cd5736898f4ca8ae652709f436b5a0.png"
+      ]
+    },
+    "memo_0b52d8b61e3c42e7afff1a665bd11491": {
+      "file": "blockchain.md",
+      "slug": "blockchain",
+      "title": "区块链",
+      "updatedAt": "2026-12-22T05:34:22.429Z"
+    },
     "memo_6f74229ccd4446b58358696819ec62e4": {
       "file": "cryptography.md",
       "slug": "cryptography",
@@ -20,11 +35,39 @@
       "title": "Java 注解与反射",
       "updatedAt": "2026-12-22T02:27:49.488Z"
     },
+    "memo_41504f63df1d4bc39676bfa9b64f2b67": {
+      "file": "java-generics.md",
+      "slug": "java-generics",
+      "title": "Java 泛型",
+      "updatedAt": "2026-12-22T05:34:35.756Z"
+    },
+    "memo_717dd8a649a940d5a56a3370bebe451b": {
+      "file": "java-hashmap.md",
+      "slug": "java-hashmap",
+      "title": "HashMap 原理",
+      "updatedAt": "2026-12-22T05:35:18.473Z"
+    },
+    "memo_511b886a246e450f978d6abf598937ed": {
+      "file": "java-locks.md",
+      "slug": "java-locks",
+      "title": "Java 锁机制",
+      "updatedAt": "2026-12-22T05:34:45.136Z"
+    },
     "memo_10f05bd23b214854973181dae57861e2": {
       "file": "java-volatile.md",
       "slug": "java-volatile",
       "title": "关于 volatile 的一些知识",
       "updatedAt": "2026-12-22T02:27:48.139Z"
+    },
+    "memo_d78e267d30c240be8fb3ea031250fea0": {
+      "file": "micro-frontends.md",
+      "slug": "micro-frontends",
+      "title": "微前端",
+      "updatedAt": "2026-12-22T05:35:27.263Z",
+      "images": [
+        "image/micro-frontends/res_5c3a719092114212b32a0f69dc87e80b.png",
+        "image/micro-frontends/res_bc1f860348c94ed1bc02bb142bf284eb.png"
+      ]
     },
     "memo_bdf4b955e6e7478ca60688d2d1851f24": {
       "file": "mysql-index.md",
@@ -36,7 +79,12 @@
       "file": "rabbitmq.md",
       "slug": "rabbitmq",
       "title": "RabbitMQ",
-      "updatedAt": "2026-12-22T02:27:50.822Z"
+      "updatedAt": "2026-12-22T02:27:50.822Z",
+      "images": [
+        "image/rabbitmq/res_f65f4292c4104418a952b12724a89ab4.png",
+        "image/rabbitmq/res_1815e9499e374e5a82be6fc374f678e9.png",
+        "image/rabbitmq/res_8f0eb000e5fd49abbe0c881e1b6dacb1.png"
+      ]
     },
     "memo_e792cb70e4374edb850bef3d3d9865f5": {
       "file": "redis.md",
@@ -54,13 +102,20 @@
       "file": "spring.md",
       "slug": "spring",
       "title": "Spring",
-      "updatedAt": "2026-12-22T02:27:46.823Z"
+      "updatedAt": "2026-12-22T02:27:46.823Z",
+      "images": [
+        "image/spring/res_40d8e07c857f4b57bb168321c1d22bce.png",
+        "image/spring/res_c77fb56235014e57a908fb6bf5cb81b2.png"
+      ]
     },
     "memo_d1267720703e4599b6a5e49ae3b1d912": {
       "file": "unit-testing.md",
       "slug": "unit-testing",
       "title": "单元测试",
-      "updatedAt": "2026-12-22T02:27:45.217Z"
+      "updatedAt": "2026-12-22T02:27:45.217Z",
+      "images": [
+        "image/unit-testing/res_323a122faa734784b3cc98ddeb5c0971.jpg"
+      ]
     }
   }
 }

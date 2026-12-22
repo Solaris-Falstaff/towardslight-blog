@@ -56,7 +56,7 @@ $$
 
 ## 白盒测试技术
 
-![单元测试2021081301](/api/v1/resources/res_323a122faa734784b3cc98ddeb5c0971/blob)
+![单元测试2021081301](image/unit-testing/res_323a122faa734784b3cc98ddeb5c0971.jpg)
 
 ## 动态单元测试技术
 
