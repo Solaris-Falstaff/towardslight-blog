@@ -9,12 +9,14 @@
  * - 已生成的文件记录在 personal/.edgeever-posts.json，不会删除/覆盖非同步生成的手写文章。
  *
  * 用法：
- *   node scripts/sync-edgeever-posts.mjs [--dry-run]
+ *   node scripts/sync-edgeever-posts.mjs [--dry-run] [--force]
+ *   --force  允许在本次同步中清空或大幅减少已发布文章（绕过同步保护，用于有意清空博客）
  *
  * 环境变量：
  *   EDGEEVER_TOKEN      EdgeEver MCP Bearer token（GitHub Actions 里用 Repository secret）
  *   EDGEEVER_MCP_URL    可选，默认 https://edgeever.solaris-falstaff.com/mcp
  *   EDGEEVER_NOTEBOOK_ID 可选，默认使用「AI AGENTS → 网站与博客 → 博客文章」笔记本
+ *   SYNC_ALLOW_PRUNE    设为 1/true 等价于 --force（workflow_dispatch 的 allow_prune 勾选项会设置它）
  *
  * 本地没有设置 EDGEEVER_TOKEN 时，会尝试读取本机 OpenCode 配置里的 EdgeEver MCP 配置。
  */
@@ -31,6 +33,9 @@ const DEFAULT_MCP_URL = 'https://edgeever.solaris-falstaff.com/mcp';
 const NOTEBOOK_ID = process.env.EDGEEVER_NOTEBOOK_ID || 'nb_08abfcc2daa6423e8045d49b94e91bdd';
 const DEFAULT_CATEGORY = '随笔';
 const DRY_RUN = process.argv.includes('--dry-run');
+const ALLOW_PRUNE =
+  process.argv.includes('--force') ||
+  ['1', 'true', 'yes'].includes(String(process.env.SYNC_ALLOW_PRUNE || '').trim().toLowerCase());
 
 function log(...args) {
   console.log(...args);
@@ -182,21 +187,31 @@ class EdgeEverMcpClient {
 async function fetchNotebookMemos(client) {
   const memos = [];
   let offset = 0;
-  let hasMore = true;
-  for (let page = 0; page < 100 && hasMore; page++) {
+  for (let page = 0; page < 100; page++) {
     const data = await client.callTool('list_memos', {
       notebookId: NOTEBOOK_ID,
       limit: 100,
       offset,
       includeContent: true,
     });
-    const list = Array.isArray(data?.memos) ? data.memos : [];
+    // 上游结构异常时不能静默当空数组，否则会把全站文章当成“已删除”
+    if (!data || typeof data !== 'object' || !Array.isArray(data.memos)) {
+      throw new Error('EdgeEver list_memos 返回结构异常：缺少 memos 数组，已中止同步');
+    }
+    const list = data.memos;
     memos.push(...list);
-    if (!list.length || !data?.hasMore) break;
+    if (!data.hasMore) break;
+    if (!list.length) {
+      throw new Error(`EdgeEver list_memos 分页异常：hasMore=true 但第 ${page + 1} 页为空，已中止同步`);
+    }
     const next = Number.isFinite(data.nextOffset) ? data.nextOffset : offset + list.length;
-    if (next <= offset) break;
+    if (!(next > offset)) {
+      throw new Error(`EdgeEver list_memos 分页异常：nextOffset=${next} 未前进（offset=${offset}），已中止同步`);
+    }
     offset = next;
-    hasMore = true;
+    if (page === 99) {
+      throw new Error('EdgeEver list_memos 分页超过 100 页，已中止同步');
+    }
   }
   return memos.filter((m) => m && !m.isDeleted && (!m.notebookId || m.notebookId === NOTEBOOK_ID));
 }
@@ -269,6 +284,37 @@ function parseFlowArray(inner) {
   return items.map((item) => parseScalar(item));
 }
 
+/** 去掉 YAML 未加引号值后面的行内注释（引号内的 # 保留） */
+function stripInlineComment(raw) {
+  const s = String(raw ?? '');
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) {
+        if (quote === "'" && s[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(s[i - 1]))) {
+      return s.slice(0, i).trimEnd();
+    }
+  }
+  return s.trimEnd();
+}
+
 function parseFrontmatterLines(lines) {
   const data = {};
   for (let i = 0; i < lines.length; i++) {
@@ -278,14 +324,56 @@ function parseFrontmatterLines(lines) {
     const m = raw.match(/^([A-Za-z0-9_-]+):(?:\s*(.*))?$/);
     if (!m) continue;
     const key = m[1];
-    const valueRaw = (m[2] ?? '').trim();
+    const valueRaw = stripInlineComment((m[2] ?? '').trim()).trim();
+    if (/^[|>][+-]?\d*$/.test(valueRaw)) {
+      // 多行块标量（description: | / > 等）
+      const style = valueRaw[0];
+      const chomp = valueRaw.includes('-') ? 'strip' : valueRaw.includes('+') ? 'keep' : 'clip';
+      let j = i + 1;
+      let baseIndent = null;
+      const blockLines = [];
+      while (j < lines.length) {
+        const line = lines[j];
+        if (line.trim() === '') {
+          blockLines.push('');
+          j++;
+          continue;
+        }
+        const indent = line.match(/^\s*/)[0].length;
+        if (indent === 0) break;
+        if (baseIndent === null) baseIndent = indent;
+        blockLines.push(line.slice(Math.min(indent, baseIndent)));
+        j++;
+      }
+      while (blockLines.length && blockLines[blockLines.length - 1] === '') blockLines.pop();
+      let text;
+      if (style === '|') {
+        text = blockLines.join('\n');
+      } else {
+        text = '';
+        for (let k = 0; k < blockLines.length; k++) {
+          const line = blockLines[k];
+          if (line === '') {
+            text = text.replace(/ $/, '') + '\n';
+          } else {
+            if (text && !text.endsWith('\n')) text += ' ';
+            text += line;
+          }
+        }
+      }
+      if (chomp !== 'strip' && text && !text.endsWith('\n')) text += '\n';
+      if (chomp === 'keep' && text.endsWith('\n')) text += '\n';
+      data[key] = text;
+      i = j - 1;
+      continue;
+    }
     if (valueRaw === '') {
       const arr = [];
       let j = i + 1;
       while (j < lines.length) {
         const lm = lines[j].match(/^\s*-\s+(.*)$/);
         if (!lm) break;
-        arr.push(parseScalar(lm[1]));
+        arr.push(parseScalar(stripInlineComment(lm[1])));
         j++;
       }
       if (arr.length) {
@@ -318,6 +406,15 @@ function asBool(v, fallback = false) {
     if (['false', 'no', '0'].includes(s)) return false;
   }
   return fallback;
+}
+
+/** draft 字段只有明确的 false/no/0 才视为已发布；无法识别时保守按草稿处理 */
+function parseDraftFlag(v) {
+  if (typeof v === 'boolean') return v;
+  const s = String(v ?? '').trim().toLowerCase();
+  if (['true', 'yes', '1'].includes(s)) return true;
+  if (['false', 'no', '0'].includes(s)) return false;
+  return true;
 }
 
 function asTags(v, fallback) {
@@ -416,7 +513,8 @@ function buildArticle(memo) {
   const split = splitFrontmatter(content);
   if (!split) return { skip: 'no-frontmatter' };
   const fm = parseFrontmatterLines(split.lines);
-  if (asBool(fm.draft, false) || memo?.isArchived === true) return { skip: 'draft' };
+  const draft = fm.draft === undefined ? false : parseDraftFlag(fm.draft);
+  if (draft || memo?.isArchived === true) return { skip: 'draft' };
   const body = split.body.replace(/^\n+/, '').trimEnd() + '\n';
   if (!body.trim()) return { skip: 'empty' };
 
@@ -442,17 +540,22 @@ function buildArticle(memo) {
     coverAlt,
     coverPosition,
   };
+  const rawSlug = asString(fm.slug);
+  const slug = normalizeSlug(rawSlug);
+  if (rawSlug && !slug) {
+    console.warn(`[sync-edgeever-posts] 警告：文章「${title}」的 slug "${rawSlug}" 不合法，已回退为 memo id 文件名`);
+  }
   return {
     meta,
     body,
-    slug: normalizeSlug(fm.slug),
+    slug,
     title,
     memo,
   };
 }
 
 const RESOURCE_URL_RE = /(?:https?:\/\/[^\s)"'<>]+)?\/api\/v1\/resources\/(res_[A-Za-z0-9]+)\/blob/g;
-const EXTERNAL_MD_IMAGE_RE = /!\[([^\]]*)\]\((https?:\/\/[^\s)"'<>]+)(\s+"[^"]*")?\)/g;
+const EXTERNAL_MD_IMAGE_RE = /!\[([^\]]*)\]\((https?:\/\/[^\s)"'<>]+)(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\)/g;
 
 function extFromMime(mime) {
   const map = {
@@ -533,12 +636,93 @@ async function fetchExternalImageBytes(url, cache) {
   throw new Error(`下载外链图片 ${url} 失败：${lastErr?.message || lastErr}`);
 }
 
+/** 原子写文件：先写同目录临时文件再 rename，避免进程中断留下半文件 */
+function writeFileAtomic(file, data) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `.${path.basename(file)}.tmp-${process.pid}`);
+  try {
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      /* 清理临时文件失败可忽略 */
+    }
+    throw err;
+  }
+}
+
+/**
+ * 把围栏代码块和行内代码替换成占位符，后续图片地址改写只作用于普通正文，
+ * 避免破坏文章里展示的代码/示例。restore() 恢复原样。
+ */
+function maskCodeRegions(body) {
+  const saved = [];
+  const makePlaceholder = (text) => {
+    const ph = `\uE000CODE${saved.length}\uE000`;
+    saved.push({ ph, text });
+    return ph;
+  };
+  const lines = String(body).split('\n');
+  const out = [];
+  let fence = null;
+  let buf = [];
+  for (const line of lines) {
+    if (fence) {
+      buf.push(line);
+      const close = line.match(/^\s{0,3}(`+|~+)\s*$/);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.len) {
+        out.push(makePlaceholder(buf.join('\n')));
+        buf = [];
+        fence = null;
+      }
+      continue;
+    }
+    const open = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (open) {
+      fence = { char: open[1][0], len: open[1].length };
+      buf = [line];
+      continue;
+    }
+    out.push(line);
+  }
+  if (fence) out.push(makePlaceholder(buf.join('\n')));
+  let text = out.join('\n');
+  text = text.replace(/(`+)([^`]*?)\1/g, (match) => makePlaceholder(match));
+  return {
+    text,
+    restore(value) {
+      let result = String(value);
+      for (const item of saved) {
+        result = result.split(item.ph).join(item.text);
+      }
+      return result;
+    },
+  };
+}
+
+function findLocalImage(slugDir, prefix) {
+  const dir = path.join(POSTS_DIR, 'image', slugDir);
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const hit = names.find((f) => f.startsWith(prefix) && /^[A-Za-z0-9._-]+$/.test(f));
+  return hit ? `image/${slugDir}/${hit}` : null;
+}
+
 /**
  * 把正文里的图片本地化到 personal/posts/image/<文章>/：
- * 1. EdgeEver 粘贴图片是受保护相对地址 `/api/v1/resources/<id>/blob`（需 Bearer 令牌）；
- * 2. 外链图片（如 Gitee raw / 百度 bkimg，有防盗链或访问不稳定）也下载到仓库。
- * 下载成功后把正文地址改写为相对路径，由 Astro 作为本地资源打包；
- * 下载失败则保留原始链接并打印警告，不阻塞其他文章同步。
+ * 1. EdgeEver 资源图片是受保护相对地址 `/api/v1/resources/<id>/blob`（需 Bearer 令牌）。
+ *    仓库已有同名本地文件时直接复用（资源 ID 内容不可变）；本地缺失且下载失败则抛错中止同步，
+ *    绝不把无法访问的受保护地址发布到博客，也不会顺带删掉旧的本地图片。
+ * 2. 外链图片（如 Gitee raw / 百度 bkimg）下载到仓库；仓库已有 `ext_<hash>.*` 时直接复用，
+ *    不再每次同步重复请求图床。首次下载失败保留原始链接（rehype 已加 no-referrer）并警告。
+ * 3. 围栏代码块/行内代码里的地址不改写；代码外若用 HTML <img> 引用 EdgeEver 资源会抛错提示。
  */
 async function localizeResourceImages(body, slugDir, ctx, cache, stats) {
   const images = [];
@@ -546,35 +730,47 @@ async function localizeResourceImages(body, slugDir, ctx, cache, stats) {
     const abs = path.join(POSTS_DIR, rel);
     const existing = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
     if (!existing || !existing.equals(buf)) {
-      if (!DRY_RUN) {
-        fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, buf);
-      }
+      if (!DRY_RUN) writeFileAtomic(abs, buf);
       stats.imagesWritten.push(rel);
     }
     images.push(rel);
   };
 
+  const masked = maskCodeRegions(body);
+  const scanText = masked.text;
+
+  for (const m of scanText.matchAll(/<img\b[^>]*>/gi)) {
+    if (/\/api\/v1\/resources\//.test(m[0])) {
+      throw new Error(
+        '正文包含 HTML <img> 引用 EdgeEver 资源图片，无法本地化；请改用 Markdown 图片语法后重新同步'
+      );
+    }
+  }
+
   // 1) EdgeEver 资源图片
   const ids = [];
-  for (const match of body.matchAll(RESOURCE_URL_RE)) {
+  for (const match of scanText.matchAll(RESOURCE_URL_RE)) {
     if (!ids.includes(match[1])) ids.push(match[1]);
   }
   const replacements = new Map();
   for (const id of ids) {
+    const existingRel = findLocalImage(slugDir, `${id}.`);
+    if (existingRel) {
+      replacements.set(id, existingRel);
+      images.push(existingRel);
+      continue;
+    }
     let info;
     try {
       info = await fetchResourceBytes(id, ctx, cache);
     } catch (err) {
-      console.warn(`[sync-edgeever-posts] 警告：${err.message}（保留原始链接）`);
-      stats.warnings.push(err.message);
-      continue;
+      throw new Error(`${err.message}（已中止同步，避免发布无法访问的坏链接）`);
     }
     const rel = `image/${slugDir}/${id}${info.ext}`;
     writeImage(rel, info.buf);
     replacements.set(id, rel);
   }
-  let rewritten = body.replace(RESOURCE_URL_RE, (match, id) => replacements.get(id) ?? match);
+  let rewritten = scanText.replace(RESOURCE_URL_RE, (match, id) => replacements.get(id) ?? match);
 
   // 2) 外链 Markdown 图片
   const extUrls = [];
@@ -584,27 +780,16 @@ async function localizeResourceImages(body, slugDir, ctx, cache, stats) {
   const extReplacements = new Map();
   for (const url of extUrls) {
     const hash = createHash('sha1').update(url).digest('hex').slice(0, 10);
+    const existingRel = findLocalImage(slugDir, `ext_${hash}.`);
+    if (existingRel) {
+      extReplacements.set(url, existingRel);
+      images.push(existingRel);
+      continue;
+    }
     let info;
     try {
       info = await fetchExternalImageBytes(url, cache);
     } catch (err) {
-      // 当前网络无法下载（如本机访问 Gitee raw 被重置），但仓库里可能已有上次
-      // 同步（如 GitHub Actions 网络）下载好的文件；按 URL hash 复用，避免误删已本地化图片。
-      const relDir = path.join(POSTS_DIR, 'image', slugDir);
-      let existingRel = null;
-      try {
-        const prefix = `ext_${hash}.`;
-        const hit = fs.existsSync(relDir) ? fs.readdirSync(relDir).find((f) => f.startsWith(prefix)) : null;
-        if (hit) existingRel = `image/${slugDir}/${hit}`;
-      } catch {
-        /* 目录不存在或不可读 */
-      }
-      if (existingRel) {
-        extReplacements.set(url, existingRel);
-        images.push(existingRel);
-        console.warn(`[sync-edgeever-posts] 提示：${err.message}，复用已本地化文件 ${existingRel}`);
-        continue;
-      }
       console.warn(`[sync-edgeever-posts] 警告：${err.message}（保留原始链接）`);
       stats.warnings.push(err.message);
       continue;
@@ -619,21 +804,31 @@ async function localizeResourceImages(body, slugDir, ctx, cache, stats) {
       return local ? `![${alt}](${local}${title || ''})` : match;
     });
   }
-  return { body: rewritten, images };
+  return { body: masked.restore(rewritten), images };
 }
 
 /* ───────────────────────── manifest 与文件同步 ───────────────────────── */
 
 function readManifest() {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
-    if (parsed && typeof parsed === 'object' && parsed.posts && typeof parsed.posts === 'object') {
-      return { version: 1, notebookId: parsed.notebookId || NOTEBOOK_ID, posts: parsed.posts };
-    }
-  } catch {
-    /* 无 manifest 或格式损坏时按空处理 */
+  if (!fs.existsSync(MANIFEST_PATH)) {
+    return { version: 1, notebookId: NOTEBOOK_ID, posts: {} };
   }
-  return { version: 1, notebookId: NOTEBOOK_ID, posts: {} };
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+  } catch (err) {
+    throw new Error(`同步记录 personal/.edgeever-posts.json 解析失败：${err.message}（已中止同步）`);
+  }
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    !parsed.posts ||
+    typeof parsed.posts !== 'object' ||
+    Array.isArray(parsed.posts)
+  ) {
+    throw new Error('同步记录 personal/.edgeever-posts.json 结构异常：缺少 posts 对象（已中止同步）');
+  }
+  return { version: 1, notebookId: parsed.notebookId || NOTEBOOK_ID, posts: parsed.posts };
 }
 
 function safePostFile(file) {
@@ -685,31 +880,61 @@ async function sync(memos, edgeever) {
     articles.push(article);
   }
 
+  // 防护：上游返回空/异常时绝不把旧文章、旧图片和 manifest 清空
+  const oldPostCount = Object.keys(oldPosts).length;
+  if (!ALLOW_PRUNE && oldPostCount > 0) {
+    const tooFew = articles.length === 0 || (oldPostCount >= 4 && articles.length * 2 < oldPostCount);
+    if (tooFew) {
+      throw new Error(
+        `同步保护中止：已有 ${oldPostCount} 篇已发布文章，但本次从 EdgeEver 只解析出 ${articles.length} 篇。` +
+          `请先检查 EdgeEver 是否正常；若确实要清空或大幅下架文章，请本地运行加 --force，或在 GitHub Actions 手动触发时勾选 allow_prune。`
+      );
+    }
+  }
+
   ensurePostsDir();
 
   const usedFiles = new Set();
   const desired = new Map(); // memoId -> { file, content, article }
   for (const article of articles) {
     const memo = article.memo;
-    const base = article.slug || memo.id;
-    const oldFile = oldPosts[memo.id]?.file;
-    const shortId = String(memo.id).replace(/^memo_/, '').slice(0, 6);
-    let filename = `${base}.md`;
-    let attempt = 0;
-    while (true) {
-      const conflictDesired = usedFiles.has(filename);
-      const ownedByThisMemo = oldFile === filename;
-      const existsOnDisk = fs.existsSync(path.join(POSTS_DIR, filename));
-      // 已存在的文件只允许覆盖本 memo 之前同步生成的它；手写文章/其他来源文件一律避让
-      const conflictDisk = existsOnDisk && !ownedByThisMemo && !oldFiles.has(filename);
-      const conflictOldOther = Object.entries(oldPosts).some(([id, e]) => id !== memo.id && e?.file === filename);
-      if (!conflictDesired && !conflictDisk && !conflictOldOther) break;
-      attempt++;
-      if (attempt > 20) throw new Error(`无法为 ${memo.id} 找到可用文件名（base=${base}）`);
-      filename = `${base}-${shortId}${attempt > 1 ? `-${attempt}` : ''}.md`;
-    }
-    if (!article.slug) {
-      if (oldPosts[memo.id]?.file) filename = oldPosts[memo.id].file;
+    const oldEntry = oldPosts[memo.id];
+    const oldFile = safePostFile(oldEntry?.file) ? oldEntry.file : null;
+    const oldFileTakenByOther = Boolean(
+      oldFile && Object.entries(oldPosts).some(([id, e]) => id !== memo.id && e?.file === oldFile)
+    );
+    // 已有记录且 slug 未变时保留原文件名（含历史上因冲突生成的 <slug>-<shortId>.md），避免 URL 漂移
+    const canKeepOldFile =
+      oldFile &&
+      !usedFiles.has(oldFile) &&
+      !oldFileTakenByOther &&
+      (!article.slug || oldEntry?.slug === article.slug);
+    let filename;
+    const shortId =
+      String(memo.id).replace(/^memo_/, '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 6) || 'post';
+    if (canKeepOldFile) {
+      filename = oldFile;
+    } else {
+      const memoIdSafe =
+        /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(memo.id)) &&
+        !String(memo.id).includes('..') &&
+        !String(memo.id).endsWith('.');
+      const base = article.slug || (memoIdSafe ? String(memo.id) : `post-${shortId}`);
+      let candidate = `${base}.md`;
+      let attempt = 0;
+      while (true) {
+        const conflictDesired = usedFiles.has(candidate);
+        const ownedByThisMemo = oldFile === candidate;
+        const existsOnDisk = fs.existsSync(path.join(POSTS_DIR, candidate));
+        // 已存在的文件只允许覆盖本 memo 之前同步生成的它；手写文章/其他来源文件一律避让
+        const conflictDisk = existsOnDisk && !ownedByThisMemo && !oldFiles.has(candidate);
+        const conflictOldOther = Object.entries(oldPosts).some(([id, e]) => id !== memo.id && e?.file === candidate);
+        if (!conflictDesired && !conflictDisk && !conflictOldOther) break;
+        attempt++;
+        if (attempt > 20) throw new Error(`无法为 ${memo.id} 找到可用文件名（base=${base}）`);
+        candidate = `${base}-${shortId}${attempt > 1 ? `-${attempt}` : ''}.md`;
+      }
+      filename = candidate;
     }
     usedFiles.add(filename);
     const slugDir = filename.replace(/\.md$/i, '');
@@ -732,7 +957,7 @@ async function sync(memos, edgeever) {
     const target = path.join(POSTS_DIR, entry.file);
     const existing = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
     if (existing === entry.content) continue;
-    if (!DRY_RUN) fs.writeFileSync(target, entry.content, 'utf8');
+    if (!DRY_RUN) writeFileAtomic(target, entry.content);
     if (existing === null) created.push(entry.file);
     else changed.push(entry.file);
   }
@@ -793,8 +1018,7 @@ async function sync(memos, edgeever) {
   const oldManifestText = fs.existsSync(MANIFEST_PATH) ? fs.readFileSync(MANIFEST_PATH, 'utf8') : null;
   const manifestChanged = oldManifestText !== manifestText;
   if (manifestChanged && !DRY_RUN) {
-    fs.mkdirSync(path.dirname(MANIFEST_PATH), { recursive: true });
-    fs.writeFileSync(MANIFEST_PATH, manifestText, 'utf8');
+    writeFileAtomic(MANIFEST_PATH, manifestText);
   }
 
   const prefix = DRY_RUN ? '[dry-run] ' : '';
@@ -824,7 +1048,14 @@ async function main() {
   await sync(memos, { url, token, origin });
 }
 
-main().catch((err) => {
-  console.error(`[sync-edgeever-posts] 失败：${err?.message || err}`);
-  process.exit(1);
-});
+const isDirectRun =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(`[sync-edgeever-posts] 失败：${err?.message || err}`);
+    process.exit(1);
+  });
+}
+
+export { buildArticle, parseFrontmatterLines, splitFrontmatter, localizeResourceImages };
