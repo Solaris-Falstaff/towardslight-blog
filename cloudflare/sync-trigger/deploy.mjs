@@ -5,16 +5,14 @@
  *   CLOUDFLARE_API_TOKEN    Cloudflare API Token（Edit Cloudflare Workers 模板或
  *                           Account: Workers Scripts:Edit + Account Settings:Read）
  *   GITHUB_TOKEN            GitHub fine-grained PAT（towardslight-blog 仓库 Actions: Read and write）；
- *                           不提供时跳过 secret 写入（适合只改 Cron Trigger 的重跑）
+ *                           不提供时跳过 secret 写入（适合只更新 Worker 代码或 Cron Trigger 的重跑）
  *   CLOUDFLARE_ACCOUNT_ID   可选，Dashboard 地址栏里的 32 位 Account ID；缺省时用 /accounts 查询
  *   WORKER_NAME             可选，默认 towardslight-sync-trigger
  *   CRONS                   可选，逗号分隔的 cron 表达式，默认每 10 分钟（见 wrangler.toml）
  *
- * 命令行参数：
- *   --verify                部署后临时把 cron 设为每分钟约 100 秒，再恢复正式 cron；
- *                           是否触发了 GitHub Actions run 由外部命令查询确认。
- *
  * 流程：上传 Worker 脚本 → 写入 GITHUB_TOKEN secret → 设置 Cron Trigger → 回读验证。
+ * 说明：脚本不再提供临时切每分钟 cron 的验证开关（曾因进程超时残留每分钟触发）；
+ *       部署后等待下一个 10 分钟整点，查看 GitHub Actions 是否出现新的 workflow_dispatch 即可。
  * 脚本不会打印任何 token。
  */
 import fs from 'node:fs';
@@ -26,15 +24,13 @@ const WORKER_NAME = process.env.WORKER_NAME || 'towardslight-sync-trigger';
 const API = 'https://api.cloudflare.com/client/v4';
 const CF_TOKEN = process.env.CLOUDFLARE_API_TOKEN;
 const GH_TOKEN = process.env.GITHUB_TOKEN;
-const VERIFY = process.argv.includes('--verify');
 const CRONS = (process.env.CRONS || '*/10 * * * *')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
 
 if (!CF_TOKEN) throw new Error('缺少环境变量 CLOUDFLARE_API_TOKEN');
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+if (!CRONS.length) throw new Error('CRONS 为空');
 
 async function cf(method, endpoint, body, headers = {}) {
   const res = await fetch(`${API}${endpoint}`, {
@@ -76,7 +72,7 @@ async function resolveAccountId() {
 }
 
 async function putSchedules(accountId, crons) {
-  // Cloudflare API 要求请求体是对象数组：[{ "cron": "*/10 * * * *" }]
+  // Cloudflare API 要求请求体是对象数组：[{ "cron": "..." }]
   const body = crons.map((cron) => ({ cron }));
   return cf(
     'PUT',
@@ -84,19 +80,6 @@ async function putSchedules(accountId, crons) {
     JSON.stringify(body),
     { 'Content-Type': 'application/json' }
   );
-}
-
-async function verifyDispatch(accountId) {
-  // 不在这里查 GitHub API（本机直连 GitHub 可能卡住），只负责临时开启每分钟触发
-  // 约 100 秒（跨越 1-2 个整分钟点）后恢复正式 cron；触发结果由外部命令查询确认。
-  await putSchedules(accountId, ['* * * * *']);
-  console.log('⏳ 临时设为每分钟触发 100 秒，等待 Cloudflare 调度 Worker...');
-  try {
-    await sleep(100000);
-  } finally {
-    await putSchedules(accountId, CRONS);
-    console.log(`✓ 已恢复正式 Cron Trigger：${CRONS.join(', ')}`);
-  }
 }
 
 async function main() {
@@ -132,7 +115,7 @@ async function main() {
     console.log('- 未提供 GITHUB_TOKEN，跳过 secret 写入');
   }
 
-  // 3) 设置 Cron Trigger
+  // 3) 设置 Cron Trigger（本次部署同时覆盖可能残留的临时 cron）
   await putSchedules(accountId, CRONS);
   console.log(`✓ Cron Trigger 已设置：${CRONS.join(', ')}`);
 
@@ -148,11 +131,6 @@ async function main() {
   const secrets = await cf('GET', `/accounts/${accountId}/workers/scripts/${WORKER_NAME}/secrets`);
   const names = (secrets?.result || []).map((s) => s.name);
   console.log(`验证 secrets: ${names.join(', ')}`);
-
-  // 5) 可选端到端验证
-  if (VERIFY) {
-    await verifyDispatch(accountId);
-  }
 }
 
 main().catch((err) => {
