@@ -11,8 +11,8 @@
  */
 const PLACEHOLDER_MARK = 'data:image/svg+xml';
 
-/** Obsidian 粘贴的自动文件名(纯时间戳数字)不算有效说明 */
-const TIMESTAMP_ALT = /^\d{6,}$/;
+/** Obsidian 粘贴的自动文件名(纯时间戳数字 / image-时间戳 / Pasted image 时间戳)不算有效说明 */
+const TIMESTAMP_ALT = /^(?:\d{6,}|(?:image[-_ ]?|Pasted image |Screenshot[-_ ]?|Screen Shot )\d{6,})$/i;
 
 function isElement(node, name) {
   return node && node.type === 'element' && node.tagName === name;
