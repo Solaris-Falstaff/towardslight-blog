@@ -583,15 +583,32 @@ async function localizeResourceImages(body, slugDir, ctx, cache, stats) {
   }
   const extReplacements = new Map();
   for (const url of extUrls) {
+    const hash = createHash('sha1').update(url).digest('hex').slice(0, 10);
     let info;
     try {
       info = await fetchExternalImageBytes(url, cache);
     } catch (err) {
+      // 当前网络无法下载（如本机访问 Gitee raw 被重置），但仓库里可能已有上次
+      // 同步（如 GitHub Actions 网络）下载好的文件；按 URL hash 复用，避免误删已本地化图片。
+      const relDir = path.join(POSTS_DIR, 'image', slugDir);
+      let existingRel = null;
+      try {
+        const prefix = `ext_${hash}.`;
+        const hit = fs.existsSync(relDir) ? fs.readdirSync(relDir).find((f) => f.startsWith(prefix)) : null;
+        if (hit) existingRel = `image/${slugDir}/${hit}`;
+      } catch {
+        /* 目录不存在或不可读 */
+      }
+      if (existingRel) {
+        extReplacements.set(url, existingRel);
+        images.push(existingRel);
+        console.warn(`[sync-edgeever-posts] 提示：${err.message}，复用已本地化文件 ${existingRel}`);
+        continue;
+      }
       console.warn(`[sync-edgeever-posts] 警告：${err.message}（保留原始链接）`);
       stats.warnings.push(err.message);
       continue;
     }
-    const hash = createHash('sha1').update(url).digest('hex').slice(0, 10);
     const rel = `image/${slugDir}/ext_${hash}${info.ext}`;
     writeImage(rel, info.buf);
     extReplacements.set(url, rel);
