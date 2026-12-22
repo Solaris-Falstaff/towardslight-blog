@@ -23,8 +23,8 @@
       "title": "密码学",
       "updatedAt": "2026-12-22T02:27:38.328Z",
       "images": [
-        "image/cryptography/ext_eb4bd47d6b.svg",
-        "image/cryptography/ext_561338ec5e.svg"
+        "image/cryptography/res_40d64b75917644bfb15047996b3adcff.svg",
+        "image/cryptography/res_9198437d38a742c2bc7f701e4fe33967.svg"
       ]
     },
     "memo_6062411409d4447ea7c195e6a797d959": {
@@ -57,7 +57,7 @@
       "title": "Java 锁机制",
       "updatedAt": "2026-12-22T05:34:45.136Z",
       "images": [
-        "image/java-locks/ext_716340b055.png"
+        "image/java-locks/res_d4bf28ce88454ed38e0ec8baeb021f72.png"
       ]
     },
     "memo_10f05bd23b214854973181dae57861e2": {

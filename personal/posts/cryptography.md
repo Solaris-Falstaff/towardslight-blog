@@ -54,13 +54,13 @@ draft: false
 
 ​        仿射密码为单表加密的一种，字母系统中所有字母都藉一简单数学方程加密，对应至数值，或转回字母。 其仍有所有替代密码之弱处。所有字母皆借由方程
 
-![img](image/cryptography/ext_eb4bd47d6b.svg)
+![img](image/cryptography/res_40d64b75917644bfb15047996b3adcff.svg)
 
 加密，b为移动大小。
 
 ​		仿射密码是一种替换密码。他是一个字母对一个字母的。它的加密函数是$e(x)  = ax + b (mod m)$，其中a和m互质，m是字母的数目。解码函数是$d(x) = a^{-1}(x-b)(mod m)$，其中$a^{-1}$是a在
 
-![img](image/cryptography/ext_561338ec5e.svg)
+![img](image/cryptography/res_9198437d38a742c2bc7f701e4fe33967.svg)
 
 群的乘法逆元。（乘法逆元，是指数学领域群G中任意一个元素a，都在G中有唯一的逆元a‘，具有性质a×a'=a'×a=e，其中e为该群的单位元。）
 
