@@ -11,8 +11,8 @@
  *   CRONS                   可选，逗号分隔的 cron 表达式，默认每 10 分钟（见 wrangler.toml）
  *
  * 命令行参数：
- *   --verify                部署后临时把 cron 设为每分钟，等待 GitHub 出现新的 workflow_dispatch run，
- *                           再恢复正式 cron（用于端到端验证）。
+ *   --verify                部署后临时把 cron 设为每分钟约 100 秒，再恢复正式 cron；
+ *                           是否触发了 GitHub Actions run 由外部命令查询确认。
  *
  * 流程：上传 Worker 脚本 → 写入 GITHUB_TOKEN secret → 设置 Cron Trigger → 回读验证。
  * 脚本不会打印任何 token。
@@ -32,10 +32,6 @@ const CRONS = (process.env.CRONS || '*/10 * * * *')
   .map((s) => s.trim())
   .filter(Boolean);
 
-const OWNER = 'Solaris-Falstaff';
-const REPO = 'towardslight-blog';
-const WORKFLOW = 'sync-edgeever-posts.yml';
-
 if (!CF_TOKEN) throw new Error('缺少环境变量 CLOUDFLARE_API_TOKEN');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -49,6 +45,7 @@ async function cf(method, endpoint, body, headers = {}) {
       ...headers,
     },
     body,
+    signal: AbortSignal.timeout(20000),
   });
   const text = await res.text();
   let data = null;
@@ -90,37 +87,12 @@ async function putSchedules(accountId, crons) {
 }
 
 async function verifyDispatch(accountId) {
-  const started = new Date();
+  // 不在这里查 GitHub API（本机直连 GitHub 可能卡住），只负责临时开启每分钟触发
+  // 约 100 秒（跨越 1-2 个整分钟点）后恢复正式 cron；触发结果由外部命令查询确认。
   await putSchedules(accountId, ['* * * * *']);
-  console.log('⏳ 临时设为每分钟触发，等待 GitHub 出现新的 workflow_dispatch run（最多 180 秒）...');
-  let run = null;
+  console.log('⏳ 临时设为每分钟触发 100 秒，等待 Cloudflare 调度 Worker...');
   try {
-    for (let i = 0; i < 36 && !run; i++) {
-      await sleep(5000);
-      try {
-        const res = await fetch(
-          `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=5`,
-          {
-            headers: {
-              Accept: 'application/vnd.github+json',
-              'User-Agent': 'towardslight-sync-trigger-verify',
-            },
-          }
-        );
-        if (!res.ok) continue;
-        const data = await res.json();
-        run = (data.workflow_runs || []).find(
-          (r) => new Date(r.created_at).getTime() >= started.getTime() - 2000
-        );
-      } catch {
-        /* 网络抖动，下一轮重试 */
-      }
-    }
-    if (!run) {
-      throw new Error('180 秒内未观察到新的 workflow_dispatch run，请检查 Worker 日志与 GITHUB_TOKEN');
-    }
-    console.log(`✓ 端到端验证通过：Worker 触发了 workflow_dispatch run ${run.id}`);
-    console.log(`  ${run.html_url}`);
+    await sleep(100000);
   } finally {
     await putSchedules(accountId, CRONS);
     console.log(`✓ 已恢复正式 Cron Trigger：${CRONS.join(', ')}`);
