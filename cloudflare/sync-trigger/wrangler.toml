@@ -1,0 +1,8 @@
+name = "towardslight-sync-trigger"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Cloudflare 定时触发器：每 10 分钟调用一次 GitHub Actions workflow_dispatch，
+# 触发 .github/workflows/sync-edgeever-posts.yml 同步 EdgeEver 博客文章。
+[triggers]
+crons = ["*/10 * * * *"]
