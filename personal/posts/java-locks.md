@@ -28,7 +28,7 @@ draft: false
 
 ### 锁的分类
 
-![img](https://awps-assets.meituan.net/mit-x/blog-images-bundle-2018b/7f749fc8.png)
+![img](image/java-locks/ext_716340b055.png)
 
 #### 乐观锁和悲观锁
 

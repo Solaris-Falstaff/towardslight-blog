@@ -21,7 +21,11 @@
       "file": "cryptography.md",
       "slug": "cryptography",
       "title": "密码学",
-      "updatedAt": "2026-12-22T02:27:38.328Z"
+      "updatedAt": "2026-12-22T02:27:38.328Z",
+      "images": [
+        "image/cryptography/ext_eb4bd47d6b.svg",
+        "image/cryptography/ext_561338ec5e.svg"
+      ]
     },
     "memo_6062411409d4447ea7c195e6a797d959": {
       "file": "gitee-image-host.md",
@@ -51,7 +55,10 @@
       "file": "java-locks.md",
       "slug": "java-locks",
       "title": "Java 锁机制",
-      "updatedAt": "2026-12-22T05:34:45.136Z"
+      "updatedAt": "2026-12-22T05:34:45.136Z",
+      "images": [
+        "image/java-locks/ext_716340b055.png"
+      ]
     },
     "memo_10f05bd23b214854973181dae57861e2": {
       "file": "java-volatile.md",

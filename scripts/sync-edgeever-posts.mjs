@@ -18,6 +18,7 @@
  *
  * 本地没有设置 EDGEEVER_TOKEN 时，会尝试读取本机 OpenCode 配置里的 EdgeEver MCP 配置。
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -451,6 +452,7 @@ function buildArticle(memo) {
 }
 
 const RESOURCE_URL_RE = /(?:https?:\/\/[^\s)"'<>]+)?\/api\/v1\/resources\/(res_[A-Za-z0-9]+)\/blob/g;
+const EXTERNAL_MD_IMAGE_RE = /!\[([^\]]*)\]\((https?:\/\/[^\s)"'<>]+)(\s+"[^"]*")?\)/g;
 
 function extFromMime(mime) {
   const map = {
@@ -504,20 +506,61 @@ async function fetchResourceBytes(resourceId, ctx, cache) {
   throw new Error(`下载 EdgeEver 图片资源 ${resourceId} 失败：${lastErr?.message || lastErr}`);
 }
 
+async function fetchExternalImageBytes(url, cache) {
+  const cacheKey = `url:${url}`;
+  if (cache.has(cacheKey)) return cache.get(cacheKey);
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, {
+        redirect: 'follow',
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; towardslight-blog-sync/1.0)' },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length) throw new Error('空响应');
+      const mime = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      const ext = extFromBuffer(buf) || extFromMime(mime);
+      if (!ext) throw new Error(`响应不是图片（${mime || '未知类型'}）`);
+      const info = { buf, ext };
+      cache.set(cacheKey, info);
+      return info;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(`下载外链图片 ${url} 失败：${lastErr?.message || lastErr}`);
+}
+
 /**
- * EdgeEver 粘贴的图片在 Markdown 里是受保护的相对地址
- * `/api/v1/resources/<id>/blob`（需要 Bearer 令牌）。
- * 同步时把图片下载到 personal/posts/image/<文章>/<资源id>.<ext>，
- * 并把正文中的地址改写为相对路径，供 Astro 作为本地资源打包。
+ * 把正文里的图片本地化到 personal/posts/image/<文章>/：
+ * 1. EdgeEver 粘贴图片是受保护相对地址 `/api/v1/resources/<id>/blob`（需 Bearer 令牌）；
+ * 2. 外链图片（如 Gitee raw / 百度 bkimg，有防盗链或访问不稳定）也下载到仓库。
+ * 下载成功后把正文地址改写为相对路径，由 Astro 作为本地资源打包；
+ * 下载失败则保留原始链接并打印警告，不阻塞其他文章同步。
  */
 async function localizeResourceImages(body, slugDir, ctx, cache, stats) {
+  const images = [];
+  const writeImage = (rel, buf) => {
+    const abs = path.join(POSTS_DIR, rel);
+    const existing = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
+    if (!existing || !existing.equals(buf)) {
+      if (!DRY_RUN) {
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, buf);
+      }
+      stats.imagesWritten.push(rel);
+    }
+    images.push(rel);
+  };
+
+  // 1) EdgeEver 资源图片
   const ids = [];
   for (const match of body.matchAll(RESOURCE_URL_RE)) {
     if (!ids.includes(match[1])) ids.push(match[1]);
   }
-  if (!ids.length) return { body, images: [] };
   const replacements = new Map();
-  const images = [];
   for (const id of ids) {
     let info;
     try {
@@ -528,19 +571,37 @@ async function localizeResourceImages(body, slugDir, ctx, cache, stats) {
       continue;
     }
     const rel = `image/${slugDir}/${id}${info.ext}`;
-    const abs = path.join(POSTS_DIR, rel);
-    const existing = fs.existsSync(abs) ? fs.readFileSync(abs) : null;
-    if (!existing || !existing.equals(info.buf)) {
-      if (!DRY_RUN) {
-        fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, info.buf);
-      }
-      stats.imagesWritten.push(rel);
-    }
+    writeImage(rel, info.buf);
     replacements.set(id, rel);
-    images.push(rel);
   }
-  const rewritten = body.replace(RESOURCE_URL_RE, (match, id) => replacements.get(id) ?? match);
+  let rewritten = body.replace(RESOURCE_URL_RE, (match, id) => replacements.get(id) ?? match);
+
+  // 2) 外链 Markdown 图片
+  const extUrls = [];
+  for (const match of rewritten.matchAll(EXTERNAL_MD_IMAGE_RE)) {
+    if (!extUrls.includes(match[2])) extUrls.push(match[2]);
+  }
+  const extReplacements = new Map();
+  for (const url of extUrls) {
+    let info;
+    try {
+      info = await fetchExternalImageBytes(url, cache);
+    } catch (err) {
+      console.warn(`[sync-edgeever-posts] 警告：${err.message}（保留原始链接）`);
+      stats.warnings.push(err.message);
+      continue;
+    }
+    const hash = createHash('sha1').update(url).digest('hex').slice(0, 10);
+    const rel = `image/${slugDir}/ext_${hash}${info.ext}`;
+    writeImage(rel, info.buf);
+    extReplacements.set(url, rel);
+  }
+  if (extReplacements.size) {
+    rewritten = rewritten.replace(EXTERNAL_MD_IMAGE_RE, (match, alt, url, title) => {
+      const local = extReplacements.get(url);
+      return local ? `![${alt}](${local}${title || ''})` : match;
+    });
+  }
   return { body: rewritten, images };
 }
 
